@@ -8,6 +8,7 @@ This is a condensed version of LangChain Academy, intended to be run in a sessio
 
 - Python 3.11+
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) (recommended) or pip
+- Module 8: the [LangSmith CLI](https://docs.langchain.com/langsmith/langsmith-cli) v0.5+ and Node.js 26+
 
 ## Setup
 
@@ -22,10 +23,13 @@ cp .env.example .env
 
 | Key | Required for | Get one |
 |-----|--------------|---------|
-| `OPENAI_API_KEY` | Modules 1-4 (default model) | <https://platform.openai.com> |
-| `LANGSMITH_API_KEY` | Modules 3 & 4 (recommended for all) | <https://smith.langchain.com> |
-| `LANGSMITH_API_KEY_GATEWAY` / `WORKSPACE_ID` | Module 3 §1 (LangSmith Gateway policies) | same key as `LANGSMITH_API_KEY`; workspace ID from LangSmith Settings → Workspace |
-| `TAVILY_API_KEY` | Modules 2 & 3 (web search tool) | <https://tavily.com> |
+| `OPENAI_API_KEY` | Modules 1-4, 6 & 7 (default model) | <https://platform.openai.com> |
+| `LANGSMITH_API_KEY` | Modules 3-7 (sandboxes, deploys, tracing; recommended for all) | <https://smith.langchain.com> |
+| `WORKSPACE_ID` | Modules 5 & 6 (Tool Gateway, LLM Gateway) | LangSmith Settings → Workspace |
+| `LANGSMITH_API_KEY_GATEWAY` | Optional: the LLM Gateway block in `utils/models.py` | same value as `LANGSMITH_API_KEY` |
+| `LANGSMITH_ADMIN_API_KEY` | Module 6 Parts 5 & 10 (LLM Gateway policies, audit log); optional in Module 5 for the audit log | an Organization Admin key (`organization:gateway:manage`) |
+| `OUTLOOK_PROFILE_ID` | Module 5, optional: a facilitator-connected Tool Gateway profile | Tools → MCP servers → Connected as: Profile |
+| `TAVILY_API_KEY` | Modules 2 & 5 (web search tool; Module 3's managed agent uses OpenAI's built-in search) | <https://tavily.com> |
 
 ```bash
 # 3. Start Jupyter
@@ -56,21 +60,86 @@ model = init_chat_model("openai:gpt-4.1-mini")
 # model = ChatBedrockConverse(provider="anthropic", model_id="...")
 ```
 
-`utils/models.py` also ships a commented-out **LangSmith Gateway** block. Module 3 §1.4 walks through flipping the default to it so every model call (notebooks *and* the deployed agent) is routed through the gateway and subject to workspace policies.
+`utils/models.py` also ships a commented-out **LangSmith Gateway** block. Flipping the default to it routes every model call (notebooks *and* the self-run deployed agent) through the gateway so workspace policies apply.
 
-## Deploy + Govern (Module 3)
+## Deploy Managed Deep Agents (Module 3)
 
-Module 3 first creates a workspace-level **LangSmith Gateway** policy (PII / secrets redaction), routes the model through the gateway, then deploys the agent at `agents/deep_agent/` to LangSmith via the `langgraph` CLI (installed by `uv sync`). The deploy config is `langgraph.json` at the workshop root.
+Module 3 takes the research agent from laptop to production with **Managed Deep Agents** (MDA, public beta). The agent is migrated into a standalone MDA project at `agents/managed_agent/` (`define_deep_agent` + `instructions.md`, `skills/`, `memory.py`, `schedules/`, `channels/`). Attendees then build and run it locally with the `mda` CLI and exercise durable memory, a cron schedule, and a signed HTTP webhook channel. `mda deploy` is optional. The module closes with Cloud vs. BYOC vs. self-hosted, plus the self-run path (`langgraph deploy` of `agents/deep_agent/`, which Module 5 uses).
 
-Because `agents/deep_agent/agent.py` imports `model` from `utils.models`, whichever block is active in `utils/models.py` at deploy time is what ships — flip on the gateway block and the deployed agent inherits it with no extra flags.
+The MDA project has its own `pyproject.toml` (an MDA build ships only the project directory). The notebook writes its `.env` (gitignored) from your workshop keys. Needs `uv`, `OPENAI_API_KEY`, and `LANGSMITH_API_KEY`. For the optional deploys, the key must have deployment permissions (use a `lsv2_sk_...` service key).
 
-Your `LANGSMITH_API_KEY` must have deployment permissions (use a `lsv2_sk_...` service key). The gateway block reads `LANGSMITH_API_KEY_GATEWAY` (the same key under a non-reserved name, since `langgraph deploy` strips `LANGSMITH_API_KEY` during upload).
+## Sandboxes (Module 4)
 
-## Engine (Module 5)
+Module 4 gives agents a safe place to run code with **LangSmith Sandboxes**:
+- **Basics:** create, run, files, lifecycle.
+- **Sandbox as a tool vs. as the workspace:** a disposable `run_python` tool, then `LangSmithSandbox` as the Deep Agents backend.
+- **Egress and credentials:** the auth proxy injects a credential the VM never sees, and an allow-list blocks everything else.
+- **Snapshots, start time, and cost:** cold vs. snapshot boot, plus the cost levers.
 
-Module 5 introduces **LangSmith Engine** — it reads your deployed agent's production traces, clusters recurring failures into issues, diagnoses the root cause against your connected source code, and proposes fixes as GitHub PRs. It runs on the Module 3 deployment, driven through an *assistant* (a saved graph configuration) that swaps in a deliberately broken search tool so Engine has a clear, reproducible issue to find.
+Standalone. Needs `LANGSMITH_API_KEY` and a model key. Every sandbox and snapshot uses a unique prefix and is deleted by the module's cleanup cell.
 
-Engine's first analysis takes ~20 minutes, so it's best primed before a session. Needs the Module 3 deployment and a `LANGSMITH_API_KEY`.
+## Agent Identity, Tools + Auth (Module 5)
+
+Module 5 governs what agents reach, and as whom, with **LangSmith Tool Gateway** (beta):
+- **Identity:** verify an IdP token, then pass a pseudonymous identity.
+- **Tool kits:** built from built-in and remote MCP servers, and used from a standard MCP client.
+- **Acting as each end user:** each person gets their own OAuth sign-in link. An Outlook connection or a facilitator profile is optional.
+- **Policies:** block, or require approval as a human-in-the-loop interrupt, with per-role access.
+- **Also covered:** permission-aware retrieval with an online evaluator, kill switches, traces and audit, and RBAC/SSO/SCIM.
+
+Needs a Plus/Enterprise plan with Tool Gateway, and `LANGSMITH_API_KEY` as a **personal access token** for a Workspace Admin. The module creates short-lived service keys, workspace kits and key-scoped policies under a unique prefix, and deletes them in Teardown. Helpers: `utils/tool_gateway.py`, `utils/identity.py`, `utils/acl_retrieval.py`.
+
+## Observe + Evaluate (Module 7)
+
+Module 7 evaluates agents with **Harbor** on **LangSmith sandboxes**:
+- **Tasks:** outcome-graded Harbor tasks (`evals/harbor/tasks/`), validated with the `oracle` and `nop` agents.
+- **Experiments:** every job is recorded as a LangSmith experiment with the full agent trace per trial.
+- **Trajectory evals:** trace queries plus `evaluate_existing` explain why a trial failed.
+- **Build-phase comparisons:** models, tools and prompts compared in parallel.
+- **CI/CD tollgate:** `evals/gate.py` returns a pass/fail exit code that a deploy job depends on.
+- **Engine:** how it curates dataset examples from production failures.
+
+The design is modular. Tasks, the target agent (`TARGETS` in `utils/harbor.py`), variants and the gate are independent, so you can evaluate any LangGraph or Deep Agents project.
+
+Needs `LANGSMITH_API_KEY`, `WORKSPACE_ID`, `OPENAI_API_KEY` and `uv`; no Docker. If your shell routes OpenAI through a proxy (`OPENAI_BASE_URL`), the runner passes it into the sandbox. A full run is roughly 16–24 sandbox trials.
+
+## Production Monitoring + Cost (Module 8)
+
+Module 8 runs the Module 6 support agent as a production service with synthetic customers (`utils/traffic.py`) and ships a buggy canary release. It then catches the canary four ways:
+
+- **Agent environments:** registers the agent (`EXTERNAL`) so traffic lands in its Production environment.
+- **Monitoring contract:** metadata on every conversation (`user_id`, `team`, `customer_tier`, `app_version`, `channel`) plus `user_score` feedback.
+- **Dashboards:** the prebuilt dashboard, plus a custom dashboard created by API for release health, satisfaction, and cost by team, tier and user.
+- **Alerts:** a canary error-rate alert (percent, with `denominator_filter`), plus latency and spend alerts, delivered to a disposable [webhook.site](https://webhook.site) URL. Set `ALERT_WEBHOOK_URL` to use your own endpoint.
+- **Insights:** continuous categories with `resolved` and `frustrated` attributes. Categories are written back as feedback and charted.
+- **Custom Apps:** `apps/support-ops-console/`, a React + Macaw app that runs inside LangSmith with the viewer's permissions. Build it with `npm`; publishing with `langsmith apps push` is optional (`WORKSHOP_PUSH_APP=1`).
+
+Requirements:
+- `LANGSMITH_API_KEY`, `WORKSPACE_ID` and `OPENAI_API_KEY`
+- the [LangSmith CLI](https://docs.langchain.com/langsmith/langsmith-cli) v0.5+ (`curl -fsSL https://cli.langsmith.com/install.sh | sh`)
+- Node.js 26+ for Part 6
+- a Plus or Enterprise plan for Insights and Custom Apps, and an OpenAI key saved as a workspace secret for Insights
+
+The Insights build takes 10–20 minutes, so the notebook starts it early and reads it in Part 5. Teardown deletes the agent and its environments, alerts, insight, dashboard and published app. Helpers live in `utils/monitoring.py`.
+
+## Engine (Module 9)
+
+Module 9 introduces **LangSmith Engine** — it reads your deployed agent's production traces, clusters recurring failures into issues, diagnoses the root cause against your connected source code, and proposes fixes as GitHub PRs. It runs on the self-run `agents/deep_agent` deployment (Module 3 §5.1), driven through an *assistant* (a saved graph configuration) that swaps in a deliberately broken search tool so Engine has a clear, reproducible issue to find.
+
+Engine's first analysis takes ~20 minutes, so it's best primed before a session. Needs that deployment (`langgraph deploy --name modular-workshops-deep-agent`) and a `LANGSMITH_API_KEY`.
+
+## Data Protection + Governance (Module 6)
+
+Module 6 keeps sensitive data away from models and out of LangSmith using **defense in depth** on an enterprise customer-support deep agent (`agents/support_agent/`, synthetic data only):
+
+1. **Level 1 — PII middleware** (`utils/privacy.py`): mask / redact / hash on input, output, **and tool results**; the `general-purpose` subagent side door closed; identity from the session, not the chat.
+2. **Level 2 — LLM Gateway data policy:** PII, secrets, and a custom pattern on a dedicated agent key, plus approved-models policies. It shows what the provider actually received, compared with what the app saw, and a secrets matrix built from format-true fake credentials (`utils/governance.py`).
+3. **Level 3 — SDK trace masking:** an anonymizing `Client` installed process-wide.
+4. **File scanning:** attachments travel by reference and are scanned, redacted or withheld inside the agent loop.
+5. **Governance evals, online detection, and human review:** a leak evaluator, a guardrail judge, a trace PII detector, and a privacy review queue.
+6. **Audit, residency, kill switch:** revoke an agent key mid-conversation, read the OCSF audit log, and review regions, BYOC and ABAC.
+
+Needs `LANGSMITH_API_KEY`, `WORKSPACE_ID` and a model key. Parts 5 and 10 also need `LANGSMITH_ADMIN_API_KEY` (an Organization Admin key with `organization:gateway:manage`). Every Gateway policy is scoped to keys the module creates and revokes. Run `uv run python -m utils.privacy` to self-check the detectors.
 
 ## Project Structure
 
@@ -81,25 +150,56 @@ modular-workshops/
 ├── .env.example
 ├── langgraph.json                  (registers agents/deep_agent for langgraph dev)
 ├── utils/
+│   ├── tool_gateway.py             (Module 5 — Tool Gateway management + MCP 2026-07-28 client, kit → LangChain tools)
+│   ├── identity.py                 (Module 5 — demo IdP + pseudonymous session identity)
+│   ├── acl_retrieval.py            (Module 5 — ACL-filtered retriever + online ACL evaluator)
+│   ├── governance.py               (Module 6 — LLM Gateway admin, gateway traces, fake secrets, attachment scanning)
+│   ├── privacy.py                  (Module 6 — shared PII detectors, middleware, trace masking)
+│   ├── harbor.py                   (Module 7 — Harbor runner: targets, variants, jobs, trial results)
+│   ├── traffic.py                  (Module 8 — synthetic production traffic with monitoring metadata + feedback)
+│   └── monitoring.py               (Module 8 — agents, dashboards, alerts, webhook inbox, Insights via CLI)
+├── apps/
+│   └── support-ops-console/        (Module 8 — LangSmith Custom App: React + Macaw, `langsmith apps dev/push`)
+├── evals/                          (Module 7)
+│   ├── gate.py                     (CI/CD tollgate: candidate vs. baseline experiment → exit code)
+│   └── harbor/
+│       ├── agent/                  (reference agent under test: langgraph.json + configurable Deep Agent)
+│       └── tasks/<task>/           (instruction.md, task.toml, environment/, tests/ verifier, solution/)
 ├── agents/
-│   ├── research_agent.py           (shared agent factory — Module 2 references, Module 4 imports for eval)
-│   └── deep_agent/                 (deployable + governed agent for Module 3)
+│   ├── research_agent.py           (shared agent factory — Module 2 references)
+│   ├── managed_agent/              (Managed Deep Agents project for Module 3; own pyproject.toml)
+│   │   ├── agent.py                (define_deep_agent)
+│   │   ├── instructions.md, memory.py, identity.py
+│   │   ├── skills/, schedules/, channels/
+│   │   └── pyproject.toml
+│   ├── deep_agent/                 (self-run deployable agent: Module 3 §5.1, Module 9)
+│   │   ├── agent.py
+│   │   ├── AGENTS.md
+│   │   └── skills/
+│   │       ├── linkedin-post/SKILL.md
+│   │       └── twitter-post/SKILL.md
+│   └── support_agent/              (customer-support agent with DLP controls for Module 6)
 │       ├── agent.py
-│       ├── AGENTS.md
-│       └── skills/
-│           ├── linkedin-post/SKILL.md
-│           └── twitter-post/SKILL.md
+│       ├── tools.py
+│       ├── data.py                 (synthetic CRM)
+│       ├── scenarios.py            (guardrails + eval scenarios)
+│       └── evaluators.py           (leak + guardrail judge + online PII detector)
 ├── images/                         (diagrams used by the notebooks)
 └── modules/
     ├── 01_langgraph.ipynb          (Module 1)
     ├── 02_deep_agents.ipynb        (Module 2)
-    ├── 03_deploy_and_govern.ipynb  (Module 3)
-    └── 04_langsmith.ipynb          (Module 4)
+    ├── 03_deploy_managed_deep_agents.ipynb  (Module 3)
+    ├── 04_sandboxes.ipynb          (Module 4)
+    ├── 05_agent_identity_tools_and_auth.ipynb  (Module 5)
+    ├── 06_data_protection_and_governance.ipynb  (Module 6)
+    ├── 07_observe_and_evaluate.ipynb  (Module 7 — Harbor evals, trace queries, build-phase comparisons, CI gate)
+    ├── 08_production_monitoring_and_cost.ipynb  (Module 8 — dashboards, alerts, Insights, Custom Apps)
+    └── 09_close_the_loop.ipynb      (Module 9 — LangSmith Engine)
 ```
 
 ## Common Issues
 
-**`langgraph deploy` fails with 403 / permission denied**
+**`mda deploy` / `langgraph deploy` fails with 401 / 403**
 Your API key is a personal token. Generate a service key (`lsv2_sk_...`) in LangSmith settings.
 
 **Notebook can't find `utils` / `agents`**

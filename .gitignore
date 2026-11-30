@@ -2,6 +2,9 @@
 .env
 .env.local
 .env.*.local
+*.pem
+*.key
+credentials.json
 
 # Python
 __pycache__/
@@ -46,3 +49,6 @@ Thumbs.db
 # Deep Agents SQLite long-term memory (notebook demo artifact)
 deep_agents_memory.db
 deep_agents_memory.db-*
+
+# Harbor job outputs (Module 7)
+evals/harbor/.jobs/

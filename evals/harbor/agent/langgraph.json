@@ -1,0 +1,10 @@
+{
+  "dependencies": [
+    "deepagents==0.6.2",
+    "langchain-openai>=1.0.1",
+    "langchain-anthropic>=1.0.0"
+  ],
+  "graphs": {
+    "ops_agent": "./agent.py:make_graph"
+  }
+}
