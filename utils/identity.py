@@ -1,13 +1,13 @@
-"""A stand-in corporate identity provider for Module 5 (synthetic people only).
+"""A stand-in for your app's login, used in Module 5 (synthetic people only).
 
-`DemoIdP` issues and verifies OIDC-style ID tokens (HS256, standard library only):
-signature, issuer, audience, and expiry are all checked. In production, verify your
-IdP's RS256 tokens against its JWKS instead (for example `PyJWT` + `PyJWKClient`);
-nothing downstream changes.
+In a real app, people sign in through your identity provider (Okta, Microsoft Entra ID, ...)
+and your backend verifies the token it gets back. You already have this; the workshop
+doesn't ask you to build it. `login()` simulates that whole step so the notebook can
+focus on what happens next: passing the user's identity on to Tool Gateway.
 
-`session_identity()` reduces verified claims to what authorization needs: a hashed,
-pseudonymous user id, the groups, and a primary role. No name or email travels into
-agent state, traces, or Tool Gateway headers.
+`DemoIdP` issues and verifies OIDC-style ID tokens (HS256, standard library only).
+In production you'd verify your IdP's RS256 tokens against its JWKS instead (for example
+`PyJWT` + `PyJWKClient`); nothing downstream changes.
 """
 
 from __future__ import annotations
@@ -18,9 +18,11 @@ import hmac
 import json
 import secrets
 import time
+from dataclasses import dataclass
 
 ISSUER = "https://idp.acme.example"
 AUDIENCE = "acme-agent-desk"
+PROVIDER = "acme-idp"
 
 DIRECTORY = {
     "avery.tier1": {"name": "Avery (Support tier 1)", "groups": ["staff", "support-tier1"]},
@@ -48,11 +50,12 @@ class DemoIdP:
         self.issuer, self.audience = issuer, audience
         self._key = secrets.token_bytes(32)
 
-    def issue(self, username: str, ttl_seconds: int = 900, **overrides) -> str:
+    def issue(self, username: str, ttl_seconds: int = 900) -> str:
         now = int(time.time())
-        claims = {"iss": self.issuer, "aud": self.audience, "sub": f"00u{hashlib.md5(username.encode()).hexdigest()[:12]}",
+        claims = {"iss": self.issuer, "aud": self.audience,
+                  "sub": f"00u{hashlib.md5(username.encode()).hexdigest()[:12]}",
                   "preferred_username": username, "groups": DIRECTORY[username]["groups"],
-                  "iat": now, "exp": now + ttl_seconds, **overrides}
+                  "iat": now, "exp": now + ttl_seconds}
         header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
         body = _b64(json.dumps(claims).encode())
         sig = _b64(hmac.new(self._key, f"{header}.{body}".encode(), hashlib.sha256).digest())
@@ -76,16 +79,32 @@ class DemoIdP:
         return claims
 
 
-def forge_token(token: str, **changes) -> str:
-    """Edit a token's claims without re-signing it (what an attacker can do)."""
-    header, body, sig = token.split(".")
-    claims = {**json.loads(_unb64(body)), **changes}
-    return f"{header}.{_b64(json.dumps(claims).encode())}.{sig}"
+@dataclass(frozen=True)
+class User:
+    """What the backend keeps about a signed-in user: no name or email, only what authorization needs."""
+    username: str
+    user_id: str
+    groups: tuple[str, ...]
+    role: str
+
+    @property
+    def gateway_identity(self) -> str:
+        """The value the backend sends to Tool Gateway in `X-LangSmith-Identity`."""
+        return f"{PROVIDER}:{self.user_id}"
 
 
-def session_identity(claims: dict) -> dict:
-    """Pseudonymous identity for authorization: hashed id, groups, primary role. No PII."""
-    groups = list(claims.get("groups", []))
+_IDP = DemoIdP()
+
+
+def login(username: str) -> User:
+    """Simulate your app's sign-in: the IdP issues a token and the backend verifies it.
+
+    The backend then keeps a pseudonymous user id (a hash of the IdP's subject), the
+    user's groups, and one primary role. The username is kept only so the notebook can
+    print readable labels.
+    """
+    claims = _IDP.verify(_IDP.issue(username))
+    groups = tuple(claims.get("groups", []))
     role = next((g for g in ROLE_ORDER if g in groups), "none")
     user_id = "u_" + hashlib.sha256(f"{claims['iss']}|{claims['sub']}".encode()).hexdigest()[:12]
-    return {"user_id": user_id, "groups": groups, "role": role}
+    return User(username=username, user_id=user_id, groups=groups, role=role)

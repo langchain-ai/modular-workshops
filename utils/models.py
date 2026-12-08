@@ -3,7 +3,7 @@
 The notebooks all import `model` from here, so swapping providers
 (OpenAI / Anthropic / Azure / Bedrock) only requires editing this file.
 
-The default is OpenAI, direct. Module 6 (Part 5) covers the
+The default is OpenAI, direct. Module 6 (Part 4) covers the
 LangSmith LLM Gateway as the production-ready alternative — to make the
 switch, comment out the default below and uncomment the gateway block.
 """

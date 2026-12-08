@@ -27,7 +27,7 @@ cp .env.example .env
 | `LANGSMITH_API_KEY` | Modules 3-7 (sandboxes, deploys, tracing; recommended for all) | <https://smith.langchain.com> |
 | `WORKSPACE_ID` | Modules 5 & 6 (Tool Gateway, LLM Gateway) | LangSmith Settings → Workspace |
 | `LANGSMITH_API_KEY_GATEWAY` | Optional: the LLM Gateway block in `utils/models.py` | same value as `LANGSMITH_API_KEY` |
-| `LANGSMITH_ADMIN_API_KEY` | Module 6 Parts 5 & 10 (LLM Gateway policies, audit log); optional in Module 5 for the audit log | an Organization Admin key (`organization:gateway:manage`) |
+| `LANGSMITH_ADMIN_API_KEY` | Module 6, optional: Part 4 (LLM Gateway policies), Part 8.2 (revoking a Gateway key), and the audit log | an Organization Admin key (`organization:gateway:manage`) |
 | `OUTLOOK_PROFILE_ID` | Module 5, optional: a facilitator-connected Tool Gateway profile | Tools → MCP servers → Connected as: Profile |
 | `TAVILY_API_KEY` | Modules 2 & 5 (web search tool; Module 3's managed agent uses OpenAI's built-in search) | <https://tavily.com> |
 
@@ -80,12 +80,12 @@ Standalone. Needs `LANGSMITH_API_KEY` and a model key. Every sandbox and snapsho
 
 ## Agent Identity, Tools + Auth (Module 5)
 
-Module 5 governs what agents reach, and as whom, with **LangSmith Tool Gateway** (beta):
-- **Identity:** verify an IdP token, then pass a pseudonymous identity.
-- **Tool kits:** built from built-in and remote MCP servers, and used from a standard MCP client.
-- **Acting as each end user:** each person gets their own OAuth sign-in link. An Outlook connection or a facilitator profile is optional.
-- **Policies:** block, or require approval as a human-in-the-loop interrupt, with per-role access.
-- **Also covered:** permission-aware retrieval with an online evaluator, kill switches, traces and audit, and RBAC/SSO/SCIM.
+Module 5 controls which tools an agent can use, and whose permissions each tool call runs with, using **LangSmith Tool Gateway** (beta):
+- **Serve tools:** register an MCP server, bundle tools into a kit with one MCP URL, and call it from an agent.
+- **Authenticate who is calling:** every call carries a service (the backend's service key) and a user (taken from the app's login, simulated by `login()`). Tools run on behalf of the user (On-Behalf-Of), with per-user OAuth sign-in links. An Outlook connection or a facilitator profile is optional.
+- **Policies:** block a tool, require a person's approval (a LangGraph interrupt), test the policies with three different users, and filter retrieved documents by access labels.
+
+Kill switches, audit logs, and RBAC/ABAC/SSO/SCIM are covered in Module 6.
 
 Needs a Plus/Enterprise plan with Tool Gateway, and `LANGSMITH_API_KEY` as a **personal access token** for a Workspace Admin. The module creates short-lived service keys, workspace kits and key-scoped policies under a unique prefix, and deletes them in Teardown. Helpers: `utils/tool_gateway.py`, `utils/identity.py`, `utils/acl_retrieval.py`.
 
@@ -95,20 +95,20 @@ Module 7 evaluates agents with **Harbor** on **LangSmith sandboxes**:
 - **Tasks:** outcome-graded Harbor tasks (`evals/harbor/tasks/`), validated with the `oracle` and `nop` agents.
 - **Experiments:** every job is recorded as a LangSmith experiment with the full agent trace per trial.
 - **Trajectory evals:** trace queries plus `evaluate_existing` explain why a trial failed.
-- **Build-phase comparisons:** models, tools and prompts compared in parallel.
-- **CI/CD tollgate:** `evals/gate.py` returns a pass/fail exit code that a deploy job depends on.
-- **Engine:** how it curates dataset examples from production failures.
+- **Finding an improvement:** models, tools and prompts compared in parallel on the same tasks.
+- **CI/CD gate:** `evals/gate.py` returns a pass/fail exit code that a deploy job depends on.
+- **Simulations:** `utils/simulations.py` generates new Harbor tasks with known answers (simulated service logs with an injected outage, at three difficulties) into `evals/harbor/simulated/`, checks them with `oracle`/`nop`, and runs the agent on them.
 
 The design is modular. Tasks, the target agent (`TARGETS` in `utils/harbor.py`), variants and the gate are independent, so you can evaluate any LangGraph or Deep Agents project.
 
-Needs `LANGSMITH_API_KEY`, `WORKSPACE_ID`, `OPENAI_API_KEY` and `uv`; no Docker. If your shell routes OpenAI through a proxy (`OPENAI_BASE_URL`), the runner passes it into the sandbox. A full run is roughly 16–24 sandbox trials.
+Needs `LANGSMITH_API_KEY`, `WORKSPACE_ID`, `OPENAI_API_KEY` and `uv`; no Docker. If your shell routes OpenAI through a proxy (`OPENAI_BASE_URL`), the runner passes it into the sandbox. A full run is roughly 30–40 sandbox trials.
 
 ## Production Monitoring + Cost (Module 8)
 
-Module 8 runs the Module 6 support agent as a production service with synthetic customers (`utils/traffic.py`) and ships a buggy canary release. It then catches the canary four ways:
+Module 8 runs the Module 6 support agent as a production service with synthetic customers (`utils/traffic.py`) and ships a buggy canary release, then shows how each monitoring tool reveals it:
 
 - **Agent environments:** registers the agent (`EXTERNAL`) so traffic lands in its Production environment.
-- **Monitoring contract:** metadata on every conversation (`user_id`, `team`, `customer_tier`, `app_version`, `channel`) plus `user_score` feedback.
+- **Metadata on every conversation:** (`user_id`, `team`, `customer_tier`, `app_version`, `channel`) plus `user_score` feedback.
 - **Dashboards:** the prebuilt dashboard, plus a custom dashboard created by API for release health, satisfaction, and cost by team, tier and user.
 - **Alerts:** a canary error-rate alert (percent, with `denominator_filter`), plus latency and spend alerts, delivered to a disposable [webhook.site](https://webhook.site) URL. Set `ALERT_WEBHOOK_URL` to use your own endpoint.
 - **Insights:** continuous categories with `resolved` and `frustrated` attributes. Categories are written back as feedback and charted.
@@ -130,16 +130,17 @@ Engine's first analysis takes ~20 minutes, so it's best primed before a session.
 
 ## Data Protection + Governance (Module 6)
 
-Module 6 keeps sensitive data away from models and out of LangSmith using **defense in depth** on an enterprise customer-support deep agent (`agents/support_agent/`, synthetic data only):
+Module 6 keeps sensitive data away from models and out of LangSmith on an enterprise customer-support deep agent (`agents/support_agent/`, synthetic data only). Part 1 starts with an unprotected agent; each later part follows the same request one step further through the system and adds one control:
 
-1. **Level 1 — PII middleware** (`utils/privacy.py`): mask / redact / hash on input, output, **and tool results**; the `general-purpose` subagent side door closed; identity from the session, not the chat.
-2. **Level 2 — LLM Gateway data policy:** PII, secrets, and a custom pattern on a dedicated agent key, plus approved-models policies. It shows what the provider actually received, compared with what the app saw, and a secrets matrix built from format-true fake credentials (`utils/governance.py`).
-3. **Level 3 — SDK trace masking:** an anonymizing `Client` installed process-wide.
-4. **File scanning:** attachments travel by reference and are scanned, redacted or withheld inside the agent loop.
-5. **Governance evals, online detection, and human review:** a leak evaluator, a guardrail judge, a trace PII detector, and a privacy review queue.
-6. **Audit, residency, kill switch:** revoke an agent key mid-conversation, read the OCSF audit log, and review regions, BYOC and ABAC.
+- **Part 2, identity from the session:** the user comes from the app's login as run context, never from the chat.
+- **Part 3, middleware** (`utils/privacy.py`): mask / redact / hash on input, output, **and tool results**; the same controls extended to the `general-purpose` subagent; attachments passed by reference and scanned.
+- **Part 4, LLM Gateway:** a data policy (PII, secrets, custom pattern) and approved-models policy on a dedicated agent key; what the provider received vs. what the app saw; a secrets matrix from format-true fake credentials (`utils/governance.py`).
+- **Part 5, SDK trace masking:** an anonymizing `Client` installed process-wide.
+- **Part 6, access inside LangSmith:** RBAC roles and permissions, ABAC deny rules, SSO and SCIM, residency and encryption.
+- **Part 7, evaluators:** a leak evaluator and guardrail judge as a release check, plus an online trace PII detector routed to a review queue.
+- **Part 8, kill switches and audit:** Tool Gateway switches (kit, policy, server, key), revoking an LLM Gateway key mid-conversation, and the OCSF audit log.
 
-Needs `LANGSMITH_API_KEY`, `WORKSPACE_ID` and a model key. Parts 5 and 10 also need `LANGSMITH_ADMIN_API_KEY` (an Organization Admin key with `organization:gateway:manage`). Every Gateway policy is scoped to keys the module creates and revokes. Run `uv run python -m utils.privacy` to self-check the detectors.
+Needs `LANGSMITH_API_KEY` (a Workspace Admin personal access token, for the Tool Gateway drill), `WORKSPACE_ID` and a model key. Part 4, Part 8.2, and the audit log also need `LANGSMITH_ADMIN_API_KEY` (an Organization Admin key with `organization:gateway:manage`); without it those cells are skipped. Every policy is scoped to keys the module creates and revokes. Run `uv run python -m utils.privacy` to self-check the detectors.
 
 ## Project Structure
 
@@ -151,17 +152,18 @@ modular-workshops/
 ├── langgraph.json                  (registers agents/deep_agent for langgraph dev)
 ├── utils/
 │   ├── tool_gateway.py             (Module 5 — Tool Gateway management + MCP 2026-07-28 client, kit → LangChain tools)
-│   ├── identity.py                 (Module 5 — demo IdP + pseudonymous session identity)
-│   ├── acl_retrieval.py            (Module 5 — ACL-filtered retriever + online ACL evaluator)
-│   ├── governance.py               (Module 6 — LLM Gateway admin, gateway traces, fake secrets, attachment scanning)
-│   ├── privacy.py                  (Module 6 — shared PII detectors, middleware, trace masking)
-│   ├── harbor.py                   (Module 7 — Harbor runner: targets, variants, jobs, trial results)
+│   ├── identity.py                 (Module 5 — `login()`: a stand-in for your app's sign-in, pseudonymous user identity)
+│   ├── acl_retrieval.py            (Module 5 — retriever that filters documents by access labels)
+│   ├── governance.py               (Module 6 — LLM Gateway admin, gateway traces, fake secrets, attachment scanning, roles, audit log)
+│   ├── privacy.py                  (Module 6 — shared PII detectors, middleware, trace masking, notebook helpers)
+│   ├── harbor.py                   (Module 7 — Harbor runner: targets, variants, jobs, trial results, gate)
+│   ├── simulations.py              (Module 7 — simulated incidents written as Harbor tasks)
 │   ├── traffic.py                  (Module 8 — synthetic production traffic with monitoring metadata + feedback)
 │   └── monitoring.py               (Module 8 — agents, dashboards, alerts, webhook inbox, Insights via CLI)
 ├── apps/
 │   └── support-ops-console/        (Module 8 — LangSmith Custom App: React + Macaw, `langsmith apps dev/push`)
 ├── evals/                          (Module 7)
-│   ├── gate.py                     (CI/CD tollgate: candidate vs. baseline experiment → exit code)
+│   ├── gate.py                     (CI/CD gate: candidate vs. baseline experiment → exit code)
 │   └── harbor/
 │       ├── agent/                  (reference agent under test: langgraph.json + configurable Deep Agent)
 │       └── tasks/<task>/           (instruction.md, task.toml, environment/, tests/ verifier, solution/)

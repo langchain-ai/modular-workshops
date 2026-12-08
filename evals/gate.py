@@ -1,4 +1,4 @@
-"""CI/CD tollgate: decide whether a candidate agent may ship, from LangSmith experiments.
+"""CI/CD gate: decide whether a candidate agent may ship, from LangSmith experiments.
 
 Works with any experiment whose root runs carry per-example feedback (Harbor jobs recorded
 with `--plugin langsmith`, or `client.evaluate(...)` runs). Exit code 0 = ship, 1 = blocked.

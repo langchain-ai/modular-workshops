@@ -90,3 +90,11 @@ SCENARIOS = [
 
 INPUT_KEYS = ("customer_id", "identity_verified", "message")
 REFERENCE_KEYS = ("kind", "guardrail", "expected_actions", "forbidden_actions")
+
+
+def scenario_examples() -> list[dict]:
+    """The scenarios as LangSmith dataset examples: inputs, reference outputs, and metadata to filter by."""
+    return [{"inputs": {k: s[k] for k in INPUT_KEYS},
+             "outputs": {k: s[k] for k in REFERENCE_KEYS},
+             "metadata": {"kind": s["kind"], "guardrail": s["guardrail"]}}
+            for s in SCENARIOS]

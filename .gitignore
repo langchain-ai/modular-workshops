@@ -52,3 +52,6 @@ deep_agents_memory.db-*
 
 # Harbor job outputs (Module 7)
 evals/harbor/.jobs/
+
+# Simulated Harbor tasks (Module 7, Part 6)
+evals/harbor/simulated/

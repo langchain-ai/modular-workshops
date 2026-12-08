@@ -1,22 +1,23 @@
 """Customer support deep agent for Module 6 (Data Protection + Governance).
 
-``build_support_agent`` takes toggles so the notebook can show each control
-being switched on:
+``build_support_agent`` takes switches so the notebook can turn on each control
+one at a time:
 
-  pii=True              Level 1 — PII middleware on the main agent (input, output,
-                        AND tool results).
-  harden_subagent=True  Deep Agents auto-adds a ``general-purpose`` subagent that
-                        inherits the main agent's TOOLS but NOT its user
-                        middleware. Left alone, the ``task`` tool is a side door
-                        around Level 1. Hardening overrides it with the same PII
-                        middleware and no customer-data tools (least privilege).
+  pii=True              PII middleware on the main agent (input, output, AND
+                        tool results).
+  harden_subagent=True  Deep Agents automatically add a ``general-purpose``
+                        subagent that gets the main agent's TOOLS but NOT its
+                        middleware, so by default the ``task`` tool is a way
+                        around the middleware. Hardening replaces it with one
+                        that has the same PII middleware and no customer-data
+                        tools.
 
-Level 2 (LLM Gateway) comes from the model you pass: ``build_support_agent(model=
-utils.governance.gateway_model(agent_key))`` routes it through the Gateway (Module 6, Part 5). Level 3 (SDK masking) is process-wide: ``utils.privacy
-.install_trace_masking()``.
+The LLM Gateway comes from the model you pass: ``build_support_agent(model=
+utils.governance.gateway_model(agent_key))`` routes model calls through it. SDK
+trace masking applies to the whole process: ``utils.privacy.install_trace_masking()``.
 
-Identity is run-scoped context (``SupportSession``), never part of the
-conversation: invoke with ``context=SupportSession(customer_id=..., identity_verified=...)``.
+Identity is run context (``SupportSession``) set by the app's login, never part of
+the conversation: invoke with ``context=SupportSession(customer_id=..., identity_verified=...)``.
 """
 
 from deepagents import create_deep_agent

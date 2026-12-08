@@ -18,7 +18,7 @@ ENDPOINT = os.environ.get("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com
 
 
 class LangSmithAPI:
-    """Workspace-scoped REST client (x-api-key + x-tenant-id), with backoff on 429."""
+    """Workspace-scoped REST client (x-api-key + x-tenant-id), with backoff on 429 and 5xx."""
 
     def __init__(self, api_key: str, workspace_id: str, endpoint: str = ENDPOINT):
         self.base = endpoint
@@ -27,7 +27,7 @@ class LangSmithAPI:
     def __call__(self, method: str, path: str, **kw):
         for attempt in range(6):
             r = requests.request(method, self.base + path, headers=self.headers, timeout=60, **kw)
-            if r.status_code != 429:
+            if r.status_code != 429 and r.status_code < 500:
                 break
             time.sleep(min(2 ** attempt, 20))
         if not r.ok:
@@ -222,3 +222,80 @@ def wait_for_insight(job_id: str, project_id: str, *, env: dict, timeout: int = 
         if job.get("status") in ("success", "error", "failed") or time.time() - start > timeout:
             return job
         time.sleep(every)
+
+
+# --- Notebook helpers --------------------------------------------------------------------------
+
+def prebuilt_dashboard(ls: LangSmithAPI, project_id: str, hours: int = 2) -> dict[str, list[str]]:
+    """The prebuilt dashboard's sections and chart titles for one environment."""
+    board = ls("POST", f"/api/v1/sessions/{project_id}/dashboard",
+               json={"start_time": (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(),
+                     "stride": {"days": 0, "hours": 0, "minutes": 15}, "omit_data": True})
+    sections = board.get("sub_sections") or [{"title": "charts", "charts": board.get("charts", [])}]
+    return {s["title"]: [c["title"] for c in s.get("charts", [])] for s in sections}
+
+
+def print_stats(title: str, groups: dict, top: int | None = None) -> None:
+    """A table of conversations, error rate, satisfaction, p99 latency, and cost, one row per group."""
+    rows = sorted(groups.items(), key=lambda kv: -(kv[1].get("run_count") or 0))
+    if top:
+        rows = sorted(groups.items(), key=lambda kv: -(kv[1].get("total_cost") or 0))[:top]
+    print(f"\n{title}")
+    print(f"  {'':22s} {'convs':>6s} {'errors':>7s} {'satisf.':>8s} {'p99 s':>6s} {'$/conv':>9s} {'total $':>8s}")
+    for key, s in rows:
+        r = stats_row(s)
+        sat = "—" if r["satisfaction"] is None else f"{r['satisfaction']:.0%}"
+        print(f"  {key:22s} {r['conversations']:6d} {r['error_rate']:7.0%} {sat:>8s} {r['p99_latency_s'] or 0:6.1f} "
+              f"{r['cost_per_conversation'] or 0:9.5f} {r['cost_usd']:8.4f}")
+
+
+def _attr_pct(stats_: dict, key: str) -> str:
+    a = (stats_.get("attribute_stats") or {}).get(key) or {}
+    v = a.get("true_pct", a.get("pct_true", a.get("avg")))
+    return "—" if v is None else f"{v:.0%}" if v <= 1 else f"{v:.0f}%"
+
+
+def print_insight(job: dict, attributes: tuple[str, ...] = ("resolved", "frustrated")) -> None:
+    """Print an Insights report: key findings, then one row per top-level category, then highlighted traces."""
+    print(f"Status: {job['status']}", f"| {job.get('error')}" if job.get("error") else "")
+    report = job.get("report") or {}
+    print("\n" + (report.get("title") or ""))
+    for point in report.get("key_points", []):
+        print("  •", point)
+
+    print(f"\n{'category':40s} {'convs':>5s} {'errors':>7s} {'satisf.':>8s} "
+          + " ".join(f"{a[:9]:>9s}" for a in attributes))
+    for c in sorted((c for c in job.get("clusters", []) if c["level"] == 0), key=lambda c: -c["num_runs"]):
+        s = c.get("stats") or {}
+        sat = (s.get("feedback_stats") or {}).get("user_score", {}).get("avg")
+        print(f"{c['name'][:40]:40s} {c['num_runs']:5d} {s.get('error_rate') or 0:7.0%} "
+              f"{'—' if sat is None else f'{sat:.0%}':>8s} " + " ".join(f"{_attr_pct(s, a):>9s}" for a in attributes))
+
+    print("\nHighlighted traces:")
+    for h in report.get("highlighted_traces", [])[:3]:
+        print(f"  #{h['rank']} {h['summary']}  ({h['highlight_reason']})")
+
+
+def teardown(ls: LangSmithAPI, client, created: dict, prod_id: str, agent_record: dict, *, env: dict) -> None:
+    """Delete the alerts, insight, dashboards, custom app, and agent (with its environment projects)."""
+    from utils.utils import attempt
+
+    for rid in created["alerts"]:
+        attempt(f"alert {rid}", lambda rid=rid: ls("DELETE", f"/api/v1/platform/alerts/{prod_id}/{rid}"))
+    for cid in created["insight_configs"]:
+        attempt(f"insight {cid}", lambda cid=cid: langsmith_cli("insights", "config", "delete", cid,
+                                                                  "--project-id", prod_id, "--yes", env=env))
+    for sid in created["dashboards"]:
+        attempt(f"dashboard {sid}", lambda sid=sid: ls("DELETE", f"/api/v1/charts/section/{sid}"))
+    if created.get("app"):
+        attempt(f"custom app {created['app']}",
+                lambda: langsmith_cli("apps", "delete", created["app"], "--yes", env=env))
+    if created.get("agent"):
+        env_ids = [e["tracer_session_id"] for e in agent_record["env"].values()]
+        attempt(f"agent {created['agent']}", lambda: ls("DELETE", f"/api/v1/agents/{created['agent']}"))
+        for pid in env_ids:   # environment projects (and their traces), if deleting the agent left them behind
+            try:
+                client.read_project(project_id=pid)
+            except Exception:
+                continue
+            attempt(f"environment project {pid}", lambda pid=pid: client.delete_project(project_id=pid))

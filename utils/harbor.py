@@ -121,3 +121,48 @@ def run_oracle(*, api_key: str, workspace_id: str, tasks: str = "evals/harbor/ta
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr[-1500:])
     return read_trials(ROOT / jobs_dir / job_name)
+
+
+# --------------------------------------------------------------------------- #
+# Notebook helpers
+# --------------------------------------------------------------------------- #
+
+def print_result(result: JobResult) -> None:
+    """One line per job, then each task with its labeled rewards."""
+    print(f"{result.variant}: pass rate {result.pass_rate:.2f} | {result.tokens:,} tokens | {result.seconds}s")
+    for task, t in sorted(result.trials.items()):
+        labels = {k: v for k, v in t["rewards"].items() if k != "reward"}
+        passed = "✓" if t["rewards"].get("reward") == 1 else "✗"
+        print(f"   {passed} {task:20s} {labels}{'  ERROR: ' + t['error'] if t['error'] else ''}")
+
+
+def print_comparison(results: list[JobResult]) -> None:
+    """A table of variants (rows) by tasks (columns): pass rate, tokens, time, and ✓/✗ per task."""
+    tasks = sorted({t for r in results for t in r.trials})
+    print(f"{'variant':18s} {'pass':>5s} {'tokens':>9s} {'time':>5s}   " + "  ".join(t[:12] for t in tasks))
+    for r in results:
+        cells = "  ".join(f"{'✓' if r.trials.get(t, {}).get('rewards', {}).get('reward') == 1 else '✗':^12s}"
+                          for t in tasks)
+        print(f"{r.variant:18s} {r.pass_rate:5.2f} {r.tokens:9,} {r.seconds:4d}s   {cells}")
+
+
+def wait_for_feedback(client, project_id, result: JobResult, timeout: int = 60) -> None:
+    """Feedback is indexed a few seconds after a job finishes. Wait until every failed trial is queryable."""
+    expected = sum(1 for t in result.trials.values() if t["rewards"].get("reward") != 1)
+    failed = 'and(eq(feedback_key, "reward"), lt(feedback_score, 1))'
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if sum(1 for _ in client.list_runs(project_id=project_id, is_root=True, filter=failed)) >= expected:
+            return
+        time.sleep(5)
+
+
+def run_gate(candidate: str, baseline: str, *extra: str, min_score: float = 0.75) -> None:
+    """Run `evals/gate.py` on two experiments and print its report and exit code."""
+    import sys
+
+    cmd = [sys.executable, str(ROOT / "evals/gate.py"), "--candidate", candidate, "--baseline", baseline,
+           "--min-score", str(min_score), *extra]
+    r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ})
+    print(r.stdout or r.stderr[-800:])
+    print("exit code:", r.returncode, "→ the deploy job", "runs" if r.returncode == 0 else "is skipped")

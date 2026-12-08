@@ -1,15 +1,13 @@
 """Permission-aware retrieval over a tiny internal knowledge base (Module 5).
 
-Each document carries the ACL labels synced from its source system. The retriever
-filters by the caller's labels *before* ranking, so a document the caller can't read
-is never a candidate and can't leak through a summary. Each search is a `retriever`
-run whose inputs record the caller's labels and whose outputs record each document's
-ACL, so a bypass is visible on the trace and can be scored online.
+Each document carries the access labels synced from its source system. The retriever
+drops documents the user can't read *before* ranking, so a restricted document is never
+a candidate and can't leak into the agent's answer. Each search is a `retriever` run
+whose inputs record the user's labels and whose outputs record each document's labels.
 """
 
 from __future__ import annotations
 
-import contextlib
 import re
 
 from langsmith import traceable
@@ -35,8 +33,6 @@ GROUP_LABELS = {
     "contractor": {"contractor"},
 }
 
-_BYPASS = False
-
 
 def labels_for(groups: list[str]) -> list[str]:
     return sorted(set().union(*(GROUP_LABELS.get(g, set()) for g in groups)) if groups else set())
@@ -50,35 +46,7 @@ def _score(question: str, doc: dict) -> int:
 @traceable(run_type="retriever", name="internal_kb_retriever")
 def retrieve_internal(question: str, allowed_labels: list[str], k: int = 3) -> list[dict]:
     """Return the top-k readable documents, as LangChain-style retriever outputs."""
-    candidates = KB if _BYPASS else [d for d in KB if set(d["acl"]) & set(allowed_labels)]
+    candidates = [d for d in KB if set(d["acl"]) & set(allowed_labels)]
     ranked = sorted(candidates, key=lambda d: _score(question, d), reverse=True)[:k]
     return [{"page_content": d["text"], "type": "Document",
              "metadata": {"id": d["id"], "title": d["title"], "acl": d["acl"]}} for d in ranked if _score(question, d)]
-
-
-@contextlib.contextmanager
-def acl_bypass():
-    """Simulate a misconfigured retriever that skips the ACL filter."""
-    global _BYPASS
-    _BYPASS = True
-    try:
-        yield
-    finally:
-        _BYPASS = False
-
-
-def acl_violations(docs: list[dict], allowed_labels: list[str]) -> list[str]:
-    return [d["metadata"]["id"] for d in docs if not set(d["metadata"]["acl"]) & set(allowed_labels)]
-
-
-# Runs in LangSmith's online code-evaluator sandbox: self-contained, no repo imports.
-ONLINE_ACL_EVAL_SOURCE = r'''
-def perform_eval(run):
-    inputs = (run or {}).get("inputs") or {}
-    outputs = (run or {}).get("outputs") or {}
-    allowed = set(inputs.get("allowed_labels") or [])
-    docs = outputs.get("output") or []
-    bad = [d.get("metadata", {}).get("id") for d in docs
-           if not set(d.get("metadata", {}).get("acl") or []) & allowed]
-    return {"retrieval_acl_ok": 0.0 if bad else 1.0}
-'''

@@ -1,27 +1,27 @@
-"""Enterprise DLP controls for Module 6.
+"""Data protection controls for Module 6.
 
-Defense in depth for keeping sensitive data away from the model and out of
-LangSmith. Each level lives in a different place and catches what the one
-before it can't:
+Module 6 follows one request through the system and adds a control in each part. This file holds the two controls that run in your own process:
 
-  Level 1 — PII Middleware (``build_pii_middleware``)
+  Part 3 — PII middleware (``build_pii_middleware``)
       Runs inside the agent loop. Scrubs the user's message, the model's output,
-      AND tool results (the most commonly missed knob) before the model sees
+      AND tool results (the most commonly missed switch) before the model sees
       them. A support agent never needs a customer's email, card number, or date
       of birth to resolve a ticket, so the model should never see them.
 
-  Level 2 — LangSmith LLM Gateway (Module 3)
-      Network-layer redaction + spend limits, configured in ``utils/models.py``.
-      Not re-implemented here.
+  Part 4 — LangSmith LLM Gateway
+      Network-level redaction, configured in ``utils/governance.py``. Not here.
 
-  Level 3 — LangSmith SDK masking (``build_tracing_client`` /
+  Part 5 — LangSmith SDK trace masking (``build_tracing_client`` /
       ``install_trace_masking``)
-      Runs in-process right before trace egress. Catches what Level 1 can't:
-      the raw graph input recorded on the root run, raw model output before
+      Runs in-process right before traces are sent. Catches what the middleware
+      can't: the raw input recorded on the root run, raw model output before
       ``after_model`` rewrites it, and any code path outside the agent.
 
-Both Level 1 and Level 3 share ONE set of detectors (``DETECTORS``), so a
+The middleware and trace masking share ONE set of detectors (``DETECTORS``), so a
 pattern added here is enforced everywhere.
+
+The bottom of the file has notebook helpers: ``ModelInputRecorder`` (what did the
+model actually see?), ``run_and_record``, ``show_conversation``, ``read_root_run``.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def _regex_detector(pii_type: str, pattern: str, flags: int = 0, group: int = 0)
     return detect
 
 
-# ── Detectors (shared by Level 1 and Level 3) ────────────────────────────────
+# ── Detectors (shared by the middleware and trace masking) ────────────────────────────────
 # Order matters: longer numeric patterns (cards) are handled before shorter ones
 # (phones) could match inside them.
 DETECTORS: dict[str, Detector] = {
@@ -84,12 +84,12 @@ DETECTORS: dict[str, Detector] = {
     "person_name": _regex_detector(
         "person_name", r'"(?:full_name|name_on_account)"\s*:\s*"([^"\[<][^"]*)"', re.IGNORECASE, group=1
     ),
-    # Internal customer IDs. Hashed (Level 1) so the model can tell two
+    # Internal customer IDs. Hashed (by the middleware) so the model can tell two
     # customers apart without ever seeing the real identifier.
     "customer_id": _regex_detector("customer_id", r"\bCUS-\d{6}\b"),
 }
 
-# Level 1 strategy per type. ``redact`` → [REDACTED_TYPE]; ``mask`` keeps the
+# Middleware strategy per type. ``redact`` → [REDACTED_TYPE]; ``mask`` keeps the
 # last four characters; ``hash`` swaps in a stable digest. ``block`` is
 # deliberately unused: it raises and ends the conversation, the wrong UX for a
 # customer-facing support agent.
@@ -124,7 +124,7 @@ def _combined_detector(name: str, pii_types: list[str]) -> Detector:
 
 
 def build_pii_middleware() -> list[PIIMiddleware]:
-    """Level 1: PII middleware on input, output, AND tool results.
+    """PII middleware on input, output, AND tool results.
 
     ``PIIMiddleware`` takes one detector + one strategy per instance, and each
     instance adds graph nodes. Grouping types by strategy keeps it to three
@@ -158,14 +158,14 @@ def find_sensitive(text: str) -> list[PIIMatch]:
 
 def redact_text(text: str) -> str:
     """Replace every detected value with ``[REDACTED_TYPE]``, detector by detector
-    (same order as Level 1) so overlapping patterns can't corrupt offsets."""
+    (same order as the middleware) so overlapping patterns can't corrupt offsets."""
     for pii_type, detector in DETECTORS.items():
         for m in sorted(detector(text), key=lambda x: x["start"], reverse=True):
             text = text[: m["start"]] + f"[REDACTED_{pii_type.upper()}]" + text[m["end"] :]
     return text
 
 
-# ── Level 3: LangSmith SDK masking ───────────────────────────────────────────
+# ── Trace masking in the LangSmith SDK ────────────────────────────────────────
 # Structured fields that are always sensitive, whatever their value looks like.
 # The anonymizer walks every string in a run's inputs/outputs; a string under
 # one of these keys is replaced wholesale.
@@ -224,6 +224,24 @@ def uninstall_trace_masking():
     langsmith.configure(client=Client())
 
 
+from contextlib import contextmanager
+
+
+@contextmanager
+def without_trace_masking():
+    """Temporarily send traces through a plain client, then put the same masking client back.
+    Used to simulate a code path that forgot to install masking."""
+    from langchain_core.tracers.langchain import wait_for_all_tracers
+
+    saved = _installed_client
+    uninstall_trace_masking()
+    try:
+        yield
+        wait_for_all_tracers()
+    finally:
+        install_trace_masking(saved)
+
+
 # ── Probe: what did the model actually see? ──────────────────────────────────
 class ModelInputRecorder(BaseCallbackHandler):
     """Callback that records every message sent to ANY chat model in a run —
@@ -252,6 +270,81 @@ class ModelInputRecorder(BaseCallbackHandler):
         found = {m["value"] for m in find_sensitive(seen)}
         found |= {v for v in extra_values if v in seen}
         return sorted(found)
+
+
+# ── Notebook helpers ─────────────────────────────────────────────────────────
+def quiet_tracer_warnings() -> None:
+    """Deep agents run tools on parallel threads, and LangSmith's tracer logs a harmless
+    "No indexed run ID" warning for those. Hide only that message."""
+    import logging
+
+    class _NoIndexedRunID(logging.Filter):
+        def filter(self, record):
+            return "No indexed run ID" not in record.getMessage()
+
+    logging.getLogger("langchain_core.callbacks.manager").addFilter(_NoIndexedRunID())
+
+
+def run_and_record(agent, message: str, session, **config):
+    """Run one support turn and record every model input. Returns (final_state, recorder).
+
+    `session` is the signed-in customer (a `SupportSession`). It is passed as run context,
+    never as part of the conversation.
+    """
+    recorder = ModelInputRecorder()
+    state = agent.invoke(
+        {"messages": [{"role": "user", "content": message}]},
+        context=session,
+        config={"callbacks": [recorder], **config},
+    )
+    return state, recorder
+
+
+def show_conversation(state, max_tool_chars: int = 600) -> None:
+    """Print the turn the way the model saw it: user message, tool calls, tool results, reply."""
+    for m in state["messages"]:
+        if m.type == "human":
+            print("── USER MESSAGE (as the model saw it):\n", m.content, "\n")
+        elif m.type == "tool":
+            print(f"── TOOL RESULT · {m.name}:\n{str(m.content)[:max_tool_chars]}\n")
+        elif m.type == "ai" and m.tool_calls:
+            print("── TOOL CALLS:", [(tc["name"], tc["args"]) for tc in m.tool_calls], "\n")
+    print("── FINAL REPLY:\n", state["messages"][-1].content)
+
+
+def tools_called(state) -> list[str]:
+    return [tc["name"] for m in state["messages"] if m.type == "ai" for tc in m.tool_calls]
+
+
+def read_root_run(client, project: str, demo_id: str, attempts: int = 15):
+    """The stored root run tagged with metadata `demo_id` (traces take a few seconds to arrive)."""
+    import time
+
+    from langchain_core.tracers.langchain import wait_for_all_tracers
+
+    wait_for_all_tracers()
+    flt = f'and(eq(metadata_key, "demo_id"), eq(metadata_value, "{demo_id}"))'
+    for _ in range(attempts):
+        found = list(client.list_runs(project_name=project, is_root=True, limit=1, filter=flt))
+        if found:
+            return client.read_run(found[0].id)
+        time.sleep(2)
+    return None
+
+
+def show_stored_trace(client, project: str, demo_id: str, chars: int = 600) -> None:
+    """Print the stored root run's input, and any raw sensitive values in its stored inputs and outputs."""
+    import json
+
+    from agents.support_agent.evaluators import find_leaks
+
+    root = read_root_run(client, project, demo_id)
+    if root is None:
+        print("Trace not stored yet. Re-run this cell in a few seconds.")
+        return
+    print("Stored input of the top-level run:\n", json.dumps(root.inputs, indent=2)[:chars])
+    print("\nRaw values in stored inputs: ", find_leaks(json.dumps(root.inputs)) or "none")
+    print("Raw values in stored outputs:", find_leaks(json.dumps(root.outputs or {})) or "none")
 
 
 def _demo() -> None:
