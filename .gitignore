@@ -1,9 +1,10 @@
 # Secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 *.pem
 *.key
+*.crt
 credentials.json
 
 # Python
@@ -26,6 +27,7 @@ env/
 *.ipynb_checkpoints
 
 # Tooling caches
+node_modules/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -37,9 +39,12 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
-# Editors
+# Editors / local agent config
 .idea/
 .vscode/
+.cursor/
+.claude/
+/docs/
 *.swp
 *.swo
 
@@ -55,3 +60,7 @@ evals/harbor/.jobs/
 
 # Simulated Harbor tasks (Module 7, Part 6)
 evals/harbor/simulated/
+
+# Harbor local job output + scratch workspace
+jobs/
+.dev-workspace/
