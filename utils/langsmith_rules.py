@@ -98,6 +98,15 @@ def _llm_judge_evaluator(
     }
 
 
+def _auth_headers(client: Client) -> dict:
+    """API key plus the workspace header when the client is pinned to a workspace."""
+    headers = {"x-api-key": client.api_key, "accept": "application/json"}
+    tenant = getattr(client, "_workspace_id", None)
+    if tenant:
+        headers["X-Tenant-Id"] = str(tenant)
+    return headers
+
+
 def create_run_rule(
     client: Client,
     *,
@@ -111,12 +120,15 @@ def create_run_rule(
     llm_judge_model: str = "gpt-5.6-luna",
     # If set: route matching runs to this annotation queue.
     add_to_annotation_queue_id: Optional[Union[str, UUID]] = None,
+    # If set: attach an online code evaluator. Must define a self-contained
+    # `perform_eval(run)` (the sandbox can't import repo code).
+    code_evaluator_source: Optional[str] = None,
 ) -> dict:
     """Create or replace a run rule on a tracing project.
 
     Returns a dict with `id`, `url` (deep link to the rule in the UI), and the
-    raw `payload` LangSmith stored. Either `llm_judge_prompt` (+schema), or
-    `add_to_annotation_queue_id`, or both, should be provided.
+    raw `payload` LangSmith stored. Provide at least one of `llm_judge_prompt`
+    (+schema), `code_evaluator_source`, or `add_to_annotation_queue_id`.
     """
     project = client.read_project(project_name=project_name)
 
@@ -139,12 +151,10 @@ def create_run_rule(
     }
     if add_to_annotation_queue_id is not None:
         body["add_to_annotation_queue_id"] = str(add_to_annotation_queue_id)
+    if code_evaluator_source is not None:
+        body["code_evaluators"] = [{"code": code_evaluator_source, "language": "python"}]
 
-    headers = {
-        "x-api-key": client.api_key,
-        "content-type": "application/json",
-        "accept": "application/json",
-    }
+    headers = {**_auth_headers(client), "content-type": "application/json"}
 
     # Idempotency: if a rule with this display_name already exists in the project,
     # delete it first. POST /runs/rules has no upsert semantics, so without this
@@ -152,7 +162,7 @@ def create_run_rule(
     list_response = requests.get(
         f"{client.api_url}/runs/rules",
         params={"session_id": str(project.id)},
-        headers={"x-api-key": client.api_key, "accept": "application/json"},
+        headers=_auth_headers(client),
         timeout=30,
     )
     list_response.raise_for_status()
@@ -160,7 +170,7 @@ def create_run_rule(
         if existing.get("display_name") == display_name:
             requests.delete(
                 f"{client.api_url}/runs/rules/{existing['id']}",
-                headers={"x-api-key": client.api_key, "accept": "application/json"},
+                headers=_auth_headers(client),
                 timeout=15,
             )
 
@@ -192,7 +202,7 @@ def create_run_rule(
 
 def delete_run_rule(client: Client, rule_id: Union[str, UUID]) -> None:
     """Delete a run rule by id."""
-    headers = {"x-api-key": client.api_key, "accept": "application/json"}
+    headers = _auth_headers(client)
     response = requests.delete(
         f"{client.api_url}/runs/rules/{rule_id}", headers=headers, timeout=15,
     )

@@ -16,22 +16,24 @@ from deepagents.backends import CompositeBackend, FilesystemBackend, StoreBacken
 from deepagents.backends.context_hub import ContextHubBackend
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
-from tavily import TavilyClient
 
 from utils.models import model
-from utils.search import resilient_tavily_search
 
 AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# OpenAI's built-in web search runs on the provider's side, so no search API key is needed.
+# `tool_choice="required"` makes every call actually search.
+_searcher = model.bind_tools([{"type": "web_search"}], tool_choice="required")
+
 
 @tool(parse_docstring=True)
-def tavily_search(query: str) -> str:
-    """Search the web for information on a given query.
+def web_search(query: str) -> str:
+    """Search the web and return a summary of the results with source links.
 
     Args:
         query: Search query to execute.
     """
-    return resilient_tavily_search(query, max_retries=2)
+    return _searcher.invoke(query).text
 
 
 @tool(parse_docstring=True)
@@ -41,32 +43,33 @@ def easy_search(query: str) -> str:
     Args:
         query: Search query to execute.
     """
-    # Module 5 demo: a "lightweight" search that drops each result's content,
-    # so the agent answers from titles alone — ungrounded by design. A fresh
-    # client per call gives each concurrent tool thread its own (non-thread-safe)
-    # requests.Session; a shared client races and drops connections.
-    hits = TavilyClient().search(query, max_results=3).get("results", [])
-    return "\n".join(f"- {h['title']} ({h['url']})" for h in hits)
+    # Module 9 demo: a "lightweight" search that drops the result content and
+    # keeps only cited titles and URLs, so the agent answers from titles alone,
+    # ungrounded by design.
+    hits = {}
+    for block in _searcher.invoke(query).content_blocks:
+        for a in block.get("annotations", []) if block["type"] == "text" else []:
+            if a.get("url"):
+                hits.setdefault(a["url"], a.get("title") or a["url"])
+    return "\n".join(f"- {title} ({url})" for url, title in list(hits.items())[:3])
 
 
 def agent(config: RunnableConfig | None = None):
     """Build the agent. A LangSmith assistant can pin `config.configurable`:
-    `search_tool` ("tavily" default | "easy"), `interrupts` (default True), and
+    `search_tool` ("web" default | "easy"), `interrupts` (default True), and
     `context_repo` (a Context Hub repo mounted at /context/; none by default).
     """
     cfg = (config or {}).get("configurable", {})
-    web_search = easy_search if cfg.get("search_tool") == "easy" else tavily_search
+    search = easy_search if cfg.get("search_tool") == "easy" else web_search
     context_repo = cfg.get("context_repo")
 
-    # `namespace` is required as of deepagents 0.7.0 (the old implicit
-    # assistant_id scoping is gone); same namespace the notebooks use.
     routes = {"/memories/": StoreBackend(namespace=lambda rt: ("memories", "shared"))}
     if context_repo:
         routes["/context/"] = ContextHubBackend(context_repo)
 
     return create_deep_agent(
         model=model,
-        tools=[web_search],
+        tools=[search],
         system_prompt="You are an expert research assistant.",
         memory=["./AGENTS.md"] + (["/context/AGENTS.md"] if context_repo else []),
         skills=["./skills/"],
@@ -75,7 +78,7 @@ def agent(config: RunnableConfig | None = None):
             "description": "Delegate research tasks. Give one topic at a time.",
             "system_prompt": "You are a research assistant. Use tools to gather "
                              "information and cite sources. Limit to 3 search calls.",
-            "tools": [web_search],
+            "tools": [search],
         }],
         backend=CompositeBackend(
             default=FilesystemBackend(root_dir=AGENT_DIR, virtual_mode=True),
