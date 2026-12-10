@@ -1,4 +1,4 @@
-"""Managed Deep Agents version of the Module 2/3 research agent (Module 3).
+"""Managed Agents version of the Module 2/3 research agent (Module 3).
 
 Same Deep Agents harness as `agents/deep_agent/agent.py`, but declared with
 `define_deep_agent` instead of compiled with `create_deep_agent`:

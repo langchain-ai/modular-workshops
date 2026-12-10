@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Mix-and-match LangChain workshop modules for ~1.5 hour customer workshops"
 requires-python = ">=3.11"
 dependencies = [
-    "deepagents>=0.4.12",
+    "deepagents>=0.7.46",
     "deepagents-cli",
     "grandalf>=0.8",
     "ipython>=9.6.0",

@@ -29,7 +29,7 @@ cp .env.example .env
 | `LANGSMITH_API_KEY_GATEWAY` | Optional: the LLM Gateway block in `utils/models.py` | same value as `LANGSMITH_API_KEY` |
 | `LANGSMITH_ADMIN_API_KEY` | Module 6, optional: Part 4 (LLM Gateway policies), Part 8.2 (revoking a Gateway key), and the audit log | an Organization Admin key (`organization:gateway:manage`) |
 | `OUTLOOK_PROFILE_ID` | Module 5, optional: a facilitator-connected Tool Gateway profile | Tools → MCP servers → Connected as: Profile |
-| `TAVILY_API_KEY` | Modules 2 & 5 (web search tool; Module 3's managed agent uses OpenAI's built-in search) | <https://tavily.com> |
+| `TAVILY_API_KEY` | Module 9 only (the deployed `agents/deep_agent`); Modules 1–3 use OpenAI's built-in web search | <https://tavily.com> |
 
 ```bash
 # 3. Start Jupyter
@@ -62,11 +62,11 @@ model = init_chat_model("openai:gpt-4.1-mini")
 
 `utils/models.py` also ships a commented-out **LangSmith Gateway** block. Flipping the default to it routes every model call (notebooks *and* the self-run deployed agent) through the gateway so workspace policies apply.
 
-## Deploy Managed Deep Agents (Module 3)
+## Deploy Managed Agents (Module 3)
 
-Module 3 takes the research agent from laptop to production with **Managed Deep Agents** (MDA, public beta). The agent is migrated into a standalone MDA project at `agents/managed_agent/` (`define_deep_agent` + `instructions.md`, `skills/`, `memory.py`, `schedules/`, `channels/`). Attendees then build and run it locally with the `mda` CLI and exercise durable memory, a cron schedule, and a signed HTTP webhook channel. `mda deploy` is optional. The module closes with Cloud vs. BYOC vs. self-hosted, plus the self-run path (`langgraph deploy` of `agents/deep_agent/`, which Module 5 uses).
+Module 3 takes the research agent from laptop to production with **Managed Agents** (formerly Managed Deep Agents; beta). The agent is migrated into a standalone Managed Agents project at `agents/managed_agent/` (`define_deep_agent` + `instructions.md`, `skills/`, `memory.py`, `schedules/`, `channels/`). Attendees then build and run it locally with the `mda` CLI and exercise durable memory, a cron schedule, and a signed HTTP webhook channel. `mda deploy` is optional. The module closes with Cloud vs. BYOC vs. self-hosted (all three run Managed Agents; self-hosted uses Dedicated Agent Servers), plus the self-run path (`langgraph deploy` of `agents/deep_agent/`, which Module 9 uses).
 
-The MDA project has its own `pyproject.toml` (an MDA build ships only the project directory). The notebook writes its `.env` (gitignored) from your workshop keys. Needs `uv`, `OPENAI_API_KEY`, and `LANGSMITH_API_KEY`. For the optional deploys, the key must have deployment permissions (use a `lsv2_sk_...` service key).
+The Managed Agents project has its own `pyproject.toml` (a Managed Agents build ships only the project directory). The notebook writes its `.env` (gitignored) from your workshop keys. Needs `uv`, `OPENAI_API_KEY`, and `LANGSMITH_API_KEY`. For the optional deploys, the key must have deployment permissions (use a `lsv2_sk_...` service key).
 
 ## Sandboxes (Module 4)
 
@@ -169,7 +169,7 @@ modular-workshops/
 │       └── tasks/<task>/           (instruction.md, task.toml, environment/, tests/ verifier, solution/)
 ├── agents/
 │   ├── research_agent.py           (shared agent factory — Module 2 references)
-│   ├── managed_agent/              (Managed Deep Agents project for Module 3; own pyproject.toml)
+│   ├── managed_agent/              (Managed Agents project for Module 3; own pyproject.toml)
 │   │   ├── agent.py                (define_deep_agent)
 │   │   ├── instructions.md, memory.py, identity.py
 │   │   ├── skills/, schedules/, channels/
