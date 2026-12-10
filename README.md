@@ -29,7 +29,6 @@ cp .env.example .env
 | `LANGSMITH_API_KEY_GATEWAY` | Optional: the LLM Gateway block in `utils/models.py` | same value as `LANGSMITH_API_KEY` |
 | `LANGSMITH_ADMIN_API_KEY` | Module 6, optional: Part 4 (LLM Gateway policies), Part 8.2 (revoking a Gateway key), and the audit log | an Organization Admin key (`organization:gateway:manage`) |
 | `OUTLOOK_PROFILE_ID` | Module 5, optional: a facilitator-connected Tool Gateway profile | Tools → MCP servers → Connected as: Profile |
-| `TAVILY_API_KEY` | Module 9 only (the deployed `agents/deep_agent`); Modules 1–3 use OpenAI's built-in web search | <https://tavily.com> |
 
 ```bash
 # 3. Start Jupyter
