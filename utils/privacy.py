@@ -316,29 +316,33 @@ def tools_called(state) -> list[str]:
     return [tc["name"] for m in state["messages"] if m.type == "ai" for tc in m.tool_calls]
 
 
-def read_root_run(client, project: str, demo_id: str, attempts: int = 15):
+async def read_root_run(client, project: str, demo_id: str, attempts: int = 15):
     """The stored root run tagged with metadata `demo_id` (traces take a few seconds to arrive)."""
-    import time
+    import asyncio
 
     from langchain_core.tracers.langchain import wait_for_all_tracers
 
     wait_for_all_tracers()
+    project_id = str((await client.aread_project(project_name=project)).id)
     flt = f'and(eq(metadata_key, "demo_id"), eq(metadata_value, "{demo_id}"))'
     for _ in range(attempts):
-        found = list(client.list_runs(project_name=project, is_root=True, limit=1, filter=flt))
-        if found:
-            return client.read_run(found[0].id)
-        time.sleep(2)
+        page = await client.runs.query(
+            project_ids=[project_id], is_root=True, page_size=1, filter=flt,
+            selects=["ID", "PROJECT_ID", "TRACE_ID", "INPUTS", "OUTPUTS"],
+        )
+        if page.items:
+            return page.items[0]
+        await asyncio.sleep(2)
     return None
 
 
-def show_stored_trace(client, project: str, demo_id: str, chars: int = 600) -> None:
+async def show_stored_trace(client, project: str, demo_id: str, chars: int = 600) -> None:
     """Print the stored root run's input, and any raw sensitive values in its stored inputs and outputs."""
     import json
 
     from agents.support_agent.evaluators import find_leaks
 
-    root = read_root_run(client, project, demo_id)
+    root = await read_root_run(client, project, demo_id)
     if root is None:
         print("Trace not stored yet. Re-run this cell in a few seconds.")
         return

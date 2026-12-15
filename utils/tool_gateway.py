@@ -431,29 +431,38 @@ def run_with_approvals(agent, message: str, thread_id: str, metadata: Optional[d
     return result
 
 
-def show_gateway_runs(client, project: str, demo_id: str, timeout: int = 90) -> None:
+async def show_gateway_runs(client, project: str, demo_id: str, timeout: int = 90) -> None:
     """Print the tool runs in the trace tagged `demo_id`, with each Tool Gateway run's metadata.
 
     The Gateway's own runs arrive a little after the agent's, so this polls until they appear.
     """
+    import asyncio
+
     from langchain_core.tracers.langchain import wait_for_all_tracers
 
     wait_for_all_tracers()
+    project_id = str((await client.aread_project(project_name=project)).id)
     flt = f'and(eq(metadata_key, "demo_id"), eq(metadata_value, "{demo_id}"))'
     deadline, runs = time.time() + timeout, []
     while time.time() < deadline:
-        roots = list(client.list_runs(project_name=project, is_root=True, filter=flt, limit=1))
-        if roots:
-            runs = sorted(client.list_runs(project_name=project, trace_id=roots[0].trace_id),
-                          key=lambda r: r.start_time)
+        roots = await client.runs.query(
+            project_ids=[project_id], is_root=True, filter=flt, page_size=1,
+            selects=["ID", "TRACE_ID"],
+        )
+        if roots.items:
+            runs = [run async for run in client.runs.query(
+                project_ids=[project_id], trace_id=roots.items[0].trace_id,
+                selects=["ID", "NAME", "RUN_TYPE", "START_TIME", "METADATA"],
+            )]
+            runs.sort(key=lambda r: r.start_time)
             if any(r.name.startswith("Tool Gateway") for r in runs):
                 break
-        time.sleep(5)
+        await asyncio.sleep(5)
     for r in runs:
-        meta = {k.replace("ls_tool_gateway_", ""): v for k, v in (r.extra or {}).get("metadata", {}).items()
+        meta = {k.replace("ls_tool_gateway_", ""): v for k, v in (r.metadata or {}).items()
                 if k.startswith("ls_tool_gateway_")}
-        if r.run_type == "tool" or meta:
-            print(f"{r.run_type:5s} {r.name[:45]:45s} {meta or ''}")
+        if r.run_type == "TOOL" or meta:
+            print(f"{(r.run_type or '').lower():5s} {r.name[:45]:45s} {meta or ''}")
     if not any(r.name.startswith("Tool Gateway") for r in runs):
         print("\n(No `Tool Gateway:` run yet. They can take a few minutes, so re-run this cell. If they never "
               "appear, turn on Tools → Usage → Record tool call traces.)")

@@ -147,11 +147,14 @@ def run_traffic(agent, conversations: list[Conversation], *, client, project: st
         records = list(pool.map(one, plans))
     wait_for_all_tracers()
     time.sleep(3)
-    for r in records:
-        # Not every user rates; users who hit an error mostly do.
-        if r["error"] or random.Random(str(r["run_id"])).random() < 0.7:
-            client.create_feedback(r["run_id"], key="user_score", score=1.0 if r["satisfied"] else 0.0,
-                                   comment="simulated end-user thumbs up/down")
+    if records:
+        project_id = client.read_project(project_name=project).id
+        for r in records:
+            # Not every user rates; users who hit an error mostly do.
+            if r["error"] or random.Random(str(r["run_id"])).random() < 0.7:
+                client.create_feedback(r["run_id"], key="user_score", session_id=project_id,
+                                       score=1.0 if r["satisfied"] else 0.0,
+                                       comment="simulated end-user thumbs up/down")
     print(f"Served {len(records)} conversations in {time.time() - start:.0f}s "
           f"({sum(1 for r in records if r['error'])} errors).")
     return records
