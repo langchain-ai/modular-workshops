@@ -1,11 +1,11 @@
-"""Shared research agent used by Module 2 (Deep Agents) and Module 4 (LangSmith).
+"""Shared research agent referenced by Module 2 (Deep Agents).
 
-This is the minimal useful Deep Agent: a research subagent + Tavily search + a
+This is the minimal useful Deep Agent: a research subagent + web search + a
 checkpointer. It deliberately omits HITL and FilesystemBackend so that
-evaluation runs in Module 4 don't pause or leak files to disk.
+evaluation runs don't pause or leak files to disk.
 
 Module 2 builds up to this agent step-by-step in the notebook. This file
-packages the same pattern so Module 4 can import it directly:
+packages the same pattern so other code can import it directly:
 
     from agents.research_agent import build_research_agent
     agent = build_research_agent()
@@ -18,20 +18,31 @@ from langchain_core.tools import tool
 from langgraph.checkpoint.memory import MemorySaver
 
 from utils.models import model
-from utils.search import resilient_tavily_search
+from utils.web import fetch_page_text
+
+# OpenAI's built-in web search runs on the provider's side, so no search API key is needed.
+# `tool_choice="required"` makes every call actually search.
+_searcher = model.bind_tools([{"type": "web_search"}], tool_choice="required")
 
 
 @tool(parse_docstring=True)
-def tavily_search(query: str) -> str:
-    """Search the web for information on a given query.
+def web_search(query: str) -> str:
+    """Search the web and return a summary of the results with source links.
 
     Args:
-        query: Search query to execute.
+        query: What to search for.
     """
-    # `resilient_tavily_search` retries on Tavily failure with linear backoff,
-    # then falls back to a topic-matched canned response so a flaky network
-    # doesn't break the workshop. See utils/search.py for details.
-    return resilient_tavily_search(query, max_retries=2)
+    return _searcher.invoke(query).text
+
+
+@tool(parse_docstring=True)
+def fetch_page(url: str) -> str:
+    """Fetch a web page and return its readable text.
+
+    Args:
+        url: Full URL of the page to read.
+    """
+    return fetch_page_text(url)
 
 
 def build_research_agent():
@@ -46,18 +57,19 @@ def build_research_agent():
         "system_prompt": (
             f"You are a research assistant. Today is "
             f"{datetime.now().strftime('%Y-%m-%d')}.\n"
-            "Use tools to gather information. Limit to 3 search calls."
+            "Use tools to gather information. Limit to 3 searches and fetch at most 2 pages."
         ),
-        "tools": [tavily_search],
+        "tools": [web_search, fetch_page],
     }
 
     return create_deep_agent(
         model=model,
-        tools=[tavily_search],
+        tools=[web_search, fetch_page],
         system_prompt=(
             "You are a helpful research assistant. "
             "Delegate research to the research-agent."
         ),
         subagents=[research_subagent],
         checkpointer=MemorySaver(),
+        name="research-agent",
     )

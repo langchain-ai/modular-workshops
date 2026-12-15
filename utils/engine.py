@@ -1,4 +1,4 @@
-"""Setup helpers for the Module 5 Engine demo.
+"""Setup helpers for the Module 9 Engine demo.
 
 Resolve the deployed graph's URL and upsert the `engine-demo` assistant
 (deep_agent + the deliberately broken `easy_search` tool + weak Context Hub

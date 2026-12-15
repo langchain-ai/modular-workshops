@@ -1,0 +1,19 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8443,
+    "debug": false,
+    "workers": 4
+  },
+  "database": {
+    "url": "postgres://db.internal:5432/orders",
+    "pool_size": 20,
+    "ssl": true,
+    "timeout_seconds": 30
+  },
+  "features": {
+    "new_checkout": true,
+    "beta_search": false,
+    "max_cart_items": 100
+  }
+}

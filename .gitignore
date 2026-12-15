@@ -55,6 +55,12 @@ Thumbs.db
 deep_agents_memory.db
 deep_agents_memory.db-*
 
-# Harbor (Module 4, Environment Evals) — local job output + scratch workspace
+# Harbor job outputs (Module 7)
+evals/harbor/.jobs/
+
+# Simulated Harbor tasks (Module 7, Part 6)
+evals/harbor/simulated/
+
+# Harbor local job output + scratch workspace
 jobs/
 .dev-workspace/

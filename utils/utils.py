@@ -32,6 +32,34 @@ def show_graph(graph, xray=False):
         return None
 
 
+def attempt(label, fn):
+    """Run one cleanup step, print the result, and keep going if it fails."""
+    try:
+        fn()
+        print("  ✓", label)
+    except Exception as e:
+        print("  ✗", label, "→", str(e)[:200])
+
+
+def outcome(fn) -> str:
+    """Run `fn` and describe what happened: "succeeded", or "refused: <error>". For demos of blocked calls."""
+    try:
+        fn()
+        return "succeeded"
+    except Exception as e:
+        return f"refused: {type(e).__name__}: {str(e)[:150]}"
+
+
+def average_scores(results) -> dict[str, tuple[float, int]]:
+    """Average each feedback key over the rows of a `client.evaluate(...)` result: {key: (mean, count)}."""
+    scores: dict[str, list[float]] = {}
+    for row in results:
+        for r in row["evaluation_results"]["results"]:
+            if r.score is not None:
+                scores.setdefault(r.key, []).append(r.score)
+    return {key: (sum(v) / len(v), len(v)) for key, v in scores.items()}
+
+
 def get_engine_for_chinook_db():
     """Download the Chinook SQL script and load it into an in-memory SQLite DB."""
     url = "https://raw.githubusercontent.com/lerocha/chinook-database/master/ChinookDatabase/DataSources/Chinook_Sqlite.sql"
