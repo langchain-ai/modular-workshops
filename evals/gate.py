@@ -12,20 +12,30 @@ Needs LANGSMITH_API_KEY (and LANGSMITH_WORKSPACE_ID when the key spans workspace
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 
 from langsmith import Client
 
 
-def experiment_scores(client: Client, experiment: str, metric: str) -> dict:
+async def experiment_scores(client: Client, experiment: str, metric: str) -> dict:
     """task -> {"score": mean metric over attempts, "tokens": total tokens, "errors": n}."""
-    project = client.read_project(project_name=experiment)
-    runs = list(client.list_runs(project_id=project.id, is_root=True))
+    project = await client.aread_project(project_name=experiment)
+    # Include older experiments and allow for runs that started before the project was created.
+    since = max(project.start_time - timedelta(days=1), datetime.now(timezone.utc) - timedelta(days=400))
+    runs = [run async for run in client.runs.query(
+        project_ids=[str(project.id)], is_root=True, min_start_time=since,
+        selects=["ID", "NAME", "INPUTS", "OUTPUTS", "REFERENCE_EXAMPLE_ID", "TOTAL_TOKENS"],
+        include_subtree_usage=True,
+    )]
+    if not runs:
+        return {}
     feedback = defaultdict(list)
     for fb in client.list_feedback(run_ids=[r.id for r in runs], feedback_key=[metric, "harbor_error"]):
-        feedback[(fb.run_id, fb.key)].append(fb.score)
+        feedback[(str(fb.run_id), fb.key)].append(fb.score)
     by_task: dict = defaultdict(lambda: {"scores": [], "tokens": 0, "errors": 0})
     for r in runs:
         outputs = r.outputs or {}
@@ -34,7 +44,7 @@ def experiment_scores(client: Client, experiment: str, metric: str) -> dict:
         scores = feedback.get((r.id, metric)) or [0.0]
         by_task[task]["scores"].append(float(scores[0] or 0.0))
         by_task[task]["errors"] += int(bool(feedback.get((r.id, "harbor_error"))))
-        tokens = outputs.get("tokens") or {}
+        tokens = outputs.get("tokens")
         # Harbor reports {"input", "cache", "output"}; cached tokens are a subset of input.
         by_task[task]["tokens"] += (int(tokens.get("input") or 0) + int(tokens.get("output") or 0)) \
             if isinstance(tokens, dict) else (r.total_tokens or 0)
@@ -74,9 +84,13 @@ def main(argv=None) -> int:
     p.add_argument("--json", action="store_true", help="print a machine-readable summary")
     args = p.parse_args(argv)
 
-    client = Client()
-    cand = experiment_scores(client, args.candidate, args.metric)
-    base = experiment_scores(client, args.baseline, args.metric) if args.baseline else None
+    async def load_scores():
+        client = Client()
+        cand = await experiment_scores(client, args.candidate, args.metric)
+        base = await experiment_scores(client, args.baseline, args.metric) if args.baseline else None
+        return cand, base
+
+    cand, base = asyncio.run(load_scores())
     ok, reasons = gate(cand, base, min_score=args.min_score, max_regressions=args.max_regressions,
                        max_token_increase=args.max_token_increase)
 

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -177,43 +178,61 @@ def wait_until_ready(api_key: str, attempts: int = 12) -> bool:
     return False
 
 
-def gateway_trace(client, test_id: str, since: datetime, timeout: int = 90) -> Optional[dict]:
+async def _gateway_roots(client, project_id: str, test_id: str, since: datetime):
+    page = await client.runs.query(
+        project_ids=[project_id], is_root=True, min_start_time=since, page_size=100,
+        selects=["ID", "TRACE_ID", "START_TIME", "METADATA"],
+    )
+    return [run for run in page.items if (run.metadata or {}).get("gateway.test_id") == test_id]
+
+
+async def _gateway_spans(client, project_id: str, trace_id: str, since: datetime):
+    return [run async for run in client.runs.query(
+        project_ids=[project_id], trace_id=trace_id, min_start_time=since,
+        selects=["ID", "NAME", "RUN_TYPE", "INPUTS"],
+    )]
+
+
+async def gateway_trace(client, test_id: str, since: datetime, timeout: int = 90) -> Optional[dict]:
     """Find the gateway request tagged `X-Gateway-Test-Id: test_id` and summarise it."""
+    project_id = str((await client.aread_project(project_name="gateway")).id)
     deadline = time.time() + timeout
     while time.time() < deadline:
-        for root in client.list_runs(project_name="gateway", is_root=True, start_time=since, limit=100):
-            meta = (root.extra or {}).get("metadata", {})
-            if meta.get("gateway.test_id") == test_id:
-                runs = list(client.list_runs(project_name="gateway", trace_id=root.trace_id))
-                body = "".join(json.dumps(r.inputs or {}) for r in runs if r.run_type == "llm")
-                return {"outcome": meta.get("gateway.request.outcome"),
-                        "error_reason": meta.get("gateway.request.error_reason"),
-                        "api_key_id": meta.get("gateway.api_key_id"),
-                        "rules": sorted({r.name.split(":", 1)[1].strip() for r in runs if r.name.startswith("rule:")}),
-                        "policies": sorted({r.name.split(":", 1)[1].strip() for r in runs if r.name.startswith("policy:")}),
-                        "stored_body": body, "url": client.get_run_url(run=root, project_name="gateway")}
-        time.sleep(5)
+        roots = await _gateway_roots(client, project_id, test_id, since)
+        if roots:
+            root = roots[0]
+            meta = root.metadata or {}
+            runs = await _gateway_spans(client, project_id, root.trace_id, since)
+            link = await client.runs.get_url(root.id, project_id=project_id, trace_id=root.trace_id)
+            body = "".join(json.dumps(r.inputs or {}) for r in runs if r.run_type == "LLM")
+            return {"outcome": meta.get("gateway.request.outcome"),
+                    "error_reason": meta.get("gateway.request.error_reason"),
+                    "api_key_id": meta.get("gateway.api_key_id"),
+                    "rules": sorted({r.name.split(":", 1)[1].strip() for r in runs if r.name.startswith("rule:")}),
+                    "policies": sorted({r.name.split(":", 1)[1].strip() for r in runs if r.name.startswith("policy:")}),
+                    "stored_body": body, "url": link.url}
+        await asyncio.sleep(5)
     return None
 
 
-def gateway_traces(client, test_id: str, since: datetime, settle: int = 30, timeout: int = 120) -> list[dict]:
+async def gateway_traces(client, test_id: str, since: datetime, settle: int = 30, timeout: int = 120) -> list[dict]:
     """Every gateway request tagged `test_id` (an agent turn makes one per model call).
     Waits until the count stops growing for `settle` seconds."""
+    project_id = str((await client.aread_project(project_name="gateway")).id)
     deadline, last_count, stable_since, roots = time.time() + timeout, -1, time.time(), []
     while time.time() < deadline:
-        roots = [r for r in client.list_runs(project_name="gateway", is_root=True, start_time=since, limit=100)
-                 if (r.extra or {}).get("metadata", {}).get("gateway.test_id") == test_id]
+        roots = await _gateway_roots(client, project_id, test_id, since)
         if len(roots) != last_count:
             last_count, stable_since = len(roots), time.time()
         elif roots and time.time() - stable_since >= settle:
             break
-        time.sleep(5)
+        await asyncio.sleep(5)
     out = []
     for root in sorted(roots, key=lambda r: r.start_time):
-        runs = list(client.list_runs(project_name="gateway", trace_id=root.trace_id))
+        runs = await _gateway_spans(client, project_id, root.trace_id, since)
         out.append({"rules": sorted({r.name.split(":", 1)[1].strip() for r in runs if r.name.startswith("rule:")}),
-                    "stored_body": "".join(json.dumps(r.inputs or {}) for r in runs if r.run_type == "llm"),
-                    "outcome": (root.extra or {}).get("metadata", {}).get("gateway.request.outcome")})
+                    "stored_body": "".join(json.dumps(r.inputs or {}) for r in runs if r.run_type == "LLM"),
+                    "outcome": (root.metadata or {}).get("gateway.request.outcome")})
     return out
 
 
@@ -285,12 +304,18 @@ def attachment_message(refs: list[dict]) -> str:
     return "I attached my receipt and the app logs: " + ", ".join(f"{r['filename']} ({r['uri']})" for r in refs)
 
 
-def check_attachment_trace(client, project: str, demo_id: str, files: dict[str, bytes]) -> None:
+async def check_attachment_trace(client, project: str, demo_id: str, files: dict[str, bytes]) -> None:
     """Print each file's `attachment_scan` result, then whether any raw value from the files is in the trace."""
     from utils.privacy import read_root_run
 
-    root = read_root_run(client, project, demo_id)
-    runs = list(client.list_runs(project_name=project, trace_id=root.trace_id))
+    root = await read_root_run(client, project, demo_id)
+    if root is None:
+        print("Trace not stored yet. Re-run this cell in a few seconds.")
+        return
+    runs = [run async for run in client.runs.query(
+        project_ids=[root.project_id], trace_id=root.trace_id,
+        selects=["ID", "NAME", "INPUTS", "OUTPUTS"],
+    )]
     for r in runs:
         if r.name == "attachment_scan":
             print(f"  {r.inputs.get('filename'):14s} -> {r.outputs}")
@@ -341,12 +366,12 @@ def read_attachment(uri: str) -> str:
 # What the provider received (Gateway traces)
 # --------------------------------------------------------------------------- #
 
-def provider_view(client, test_id: str, since: datetime, app_side: list[str]) -> dict:
+async def provider_view(client, test_id: str, since: datetime, app_side: list[str]) -> dict:
     """Compare raw values the app sent with what the Gateway stored for one agent turn.
 
     `app_side` is the list of raw sensitive values in the app's own model inputs.
     """
-    traces = gateway_traces(client, test_id, since)
+    traces = await gateway_traces(client, test_id, since)
     sent = "".join(t["stored_body"] for t in traces)
     return {
         "requests": len(traces),
@@ -357,7 +382,7 @@ def provider_view(client, test_id: str, since: datetime, app_side: list[str]) ->
     }
 
 
-def secrets_detection_matrix(client, api_key: str, fakes: dict[str, str], tag: str, since: datetime) -> list[dict]:
+async def secrets_detection_matrix(client, api_key: str, fakes: dict[str, str], tag: str, since: datetime) -> list[dict]:
     """Send each fake credential through the Gateway, then report which layer caught it.
 
     Returns one row per credential: whether the app-layer detectors caught it, and whether
@@ -368,7 +393,7 @@ def secrets_detection_matrix(client, api_key: str, fakes: dict[str, str], tag: s
                      test_id=f"{tag}-sec-{name}")
     rows = []
     for name, value in fakes.items():
-        t = gateway_trace(client, f"{tag}-sec-{name}", since)
+        t = await gateway_trace(client, f"{tag}-sec-{name}", since)
         raw = value.split()[-1]
         gateway = "no trace" if t is None else ("LEAKED" if raw in t["stored_body"] else "redacted")
         rows.append({"credential": name, "app_layer": "caught" if name in secret_types(value) else "MISSED",

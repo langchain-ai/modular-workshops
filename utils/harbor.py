@@ -146,15 +146,26 @@ def print_comparison(results: list[JobResult]) -> None:
         print(f"{r.variant:18s} {r.pass_rate:5.2f} {r.tokens:9,} {r.seconds:4d}s   {cells}")
 
 
-def wait_for_feedback(client, project_id, result: JobResult, timeout: int = 60) -> None:
+async def wait_for_feedback(client, project, result: JobResult, timeout: int = 60) -> None:
     """Feedback is indexed a few seconds after a job finishes. Wait until every failed trial is queryable."""
+    import asyncio
+    from datetime import timedelta
+
     expected = sum(1 for t in result.trials.values() if t["rewards"].get("reward") != 1)
+    if not expected:
+        return
     failed = 'and(eq(feedback_key, "reward"), lt(feedback_score, 1))'
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if sum(1 for _ in client.list_runs(project_id=project_id, is_root=True, filter=failed)) >= expected:
-            return
-        time.sleep(5)
+        count = 0
+        async for _ in client.runs.query(
+            project_ids=[str(project.id)], is_root=True, filter=failed,
+            min_start_time=project.start_time - timedelta(days=1), selects=["ID"],
+        ):
+            count += 1
+            if count >= expected:
+                return
+        await asyncio.sleep(5)
 
 
 def run_gate(candidate: str, baseline: str, *extra: str, min_score: float = 0.75) -> None:
